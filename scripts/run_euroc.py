@@ -54,6 +54,7 @@ class Settings:
     recovery_s: float
     fix_seeds: int
     filter: dict
+    noise_source: str = "sensor.yaml"  # "tuned" (configs/euroc_tuned.yaml, E5) skips the sensor.yaml check
 
 
 def load_settings(path: Path) -> Settings:
@@ -69,18 +70,24 @@ def load_settings(path: Path) -> Settings:
         recovery_s=float(c["outages"]["recovery_s"]),
         fix_seeds=int(c["outages"]["fix_seeds"]),
         filter=c["filter"],
+        noise_source=c.get("noise_source", "sensor.yaml"),
     )
 
 
-def eskf_config(s: Settings, seq_noise: ImuNoise, scale_white: float = 1.0) -> eskf.EskfConfig:
-    if s.noise != seq_noise:
+def eskf_config(s: Settings, seq_noise: ImuNoise, scale_white: float = 1.0, reacq_after: int | None = None,
+                reacq_nis_target: float = 3.0) -> eskf.EskfConfig:  # fmt: skip
+    """The filter settings of a run. ``reacq_after`` turns on the E5 re-acquisition rule (off in E4)."""
+    if s.noise_source not in ("sensor.yaml", "tuned"):
+        raise SystemExit(f"noise_source must be sensor.yaml or tuned, not {s.noise_source!r}")
+    if s.noise_source == "sensor.yaml" and s.noise != seq_noise:
         raise SystemExit(
             f"configs/euroc.yaml imu_noise {s.noise} differs from sensor.yaml {seq_noise}; E4 is the untuned baseline"
         )
     noise = ImuNoise(s.noise.sigma_a * scale_white, s.noise.sigma_g * scale_white, s.noise.sigma_ba, s.noise.sigma_bg)
     gate = s.filter["gate"]
     return eskf.EskfConfig(noise=noise, g=s.g, discretization=s.filter["discretization"], reset=s.filter["reset"],
-                           gate=None if gate is None else float(gate), log=True)  # fmt: skip
+                           gate=None if gate is None else float(gate), log=True, reacq_after=reacq_after,
+                           reacq_nis_target=reacq_nis_target)  # fmt: skip
 
 
 def run_sequence(seq: euroc.Sequence, index: int, s: Settings, binary: Path, out: Path, work: Path,

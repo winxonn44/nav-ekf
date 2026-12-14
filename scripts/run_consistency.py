@@ -1,6 +1,9 @@
 """E2: NEES/NIS consistency over a batched Monte Carlo, outage figure, ablations.
 
-    python scripts/run_consistency.py [--runs 50] [--seed 0] [--batches 10] [--no-ablations]
+    python scripts/run_consistency.py [--runs 50] [--seed 0] [--batches 10] [--no-ablations] [--reacq N]
+
+``--reacq N`` turns on the E5 re-acquisition rule (N consecutive rejections; E2 ran without it). scripts/run_e5.py
+compares the two directly.
 
 Config: configs/e2_consistency.yaml (figure-8, 120 s at 200 Hz, 10 Hz GPS, one
 30 s dropout [60, 90) s). Consistent IMU stream (conventions §7). Run i uses
@@ -125,12 +128,13 @@ def main() -> None:
     ap.add_argument("--batches", type=int, default=10, help="extra independent 50-run batches (seed + 50·j)")
     ap.add_argument("--no-ablations", action="store_true")
     ap.add_argument("--config", type=Path, default=ROOT / "configs" / "e2_consistency.yaml")
+    ap.add_argument("--reacq", type=int, default=None, help="E5 re-acquisition rule after N consecutive rejections")
     args = ap.parse_args()
     cfg = sim.load_config(args.config)
     figs = ROOT / "docs" / "figures"
     figs.mkdir(parents=True, exist_ok=True)
 
-    base_cfg = c.McConfig(sim=cfg, n_runs=args.runs, seed=args.seed)
+    base_cfg = c.McConfig(sim=cfg, n_runs=args.runs, seed=args.seed, reacq_after=args.reacq)
     r = c.monte_carlo(base_cfg)
     s = c.summarize(r)
     plot_nees_nis(r, s, cfg, figs / "e2_nees_nis.png")

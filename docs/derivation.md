@@ -152,6 +152,20 @@ P  ← (I − K H) P (I − K H)ᵀ + K R_meas Kᵀ     (Joseph form)
 **Gate:** `NIS = yᵀ S⁻¹ y ~ χ²(3)` if the filter is consistent. Reject the fix (log
 it, skip the update) when `NIS > 11.345` (the 99% quantile).
 
+**Re-acquisition (E5, optional).** After a long outage an overconfident `P` makes every fix fail the gate, and since a
+rejected fix changes nothing, it never recovers (lock-out). With `reacq_after = N`, the `N`-th consecutive rejection
+is taken as evidence that `P` is too small, and the whole covariance is scaled before the ordinary update:
+```
+α = yᵀ (H P Hᵀ)⁻¹ y / ν        (ν = reacq_nis_target, default 3 = E[χ²(3)])
+P ← α P,  then S, K, Joseph as above
+```
+Because `R_meas ⪰ 0`, `yᵀ (α H P Hᵀ + R_meas)⁻¹ y ≤ yᵀ (α H P Hᵀ)⁻¹ y = ν`, so the fix always passes (any lever arm),
+and `α ≥ NIS / ν > 11.345 / 3`. Scaling all of `P` keeps the correlations that dead reckoning builds up: the gain on
+`v, θ, b` is the regression of their errors on the position error, which does not depend on `α` when `R_meas` is small,
+and the posterior keeps their conditional variances inflated by `α`, so the next fixes pass. This is a one-shot fading
+factor, in the family of innovation-based adaptive filters. The rule cannot tell a lock-out from a sustained fault: after
+`N` rejections it accepts whatever the fix says.
+
 ---
 
 ## 6. Injection and reset

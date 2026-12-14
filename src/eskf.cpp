@@ -119,18 +119,45 @@ UpdateResult Eskf::update_position(const PositionFix& fix, const bool inject) {
   const Mat3 R_meas = fix.sigma * fix.sigma * Mat3::Identity();
   const PositionModel m = position_model(x_, cfg_.lever_arm);
   const Vec3 y = fix.p_W - m.z_hat;
-  const Mat15x3 PHt = P_ * m.H.transpose();
+  Mat15x3 PHt = P_ * m.H.transpose();
   const Mat3 S_raw = m.H * PHt + R_meas;
-  const Mat3 S = sym<3>(S_raw);
-  const Eigen::PartialPivLU<Mat3> lu(S);  // LU with partial pivoting, as np.linalg.solve
+  Mat3 S = sym<3>(S_raw);
+  Eigen::PartialPivLU<Mat3> lu(S);  // LU with partial pivoting, as np.linalg.solve
   const Vec3 Sinv_y = lu.solve(y);
   const double nis = y(0) * Sinv_y(0) + y(1) * Sinv_y(1) + y(2) * Sinv_y(2);
   // Written as Python writes it, so a NaN NIS is rejected.
-  const bool accepted = !cfg_.gate.has_value() || nis <= *cfg_.gate;
+  const bool passed = !cfg_.gate.has_value() || nis <= *cfg_.gate;
+  const bool reacquire =
+      !passed && cfg_.reacq_after.has_value() &&
+      consecutive_rejections_ + 1 >= static_cast<std::size_t>(*cfg_.reacq_after);
+
+  UpdateResult out;
+  out.t_ns = fix.t_ns;
+  out.y = y;
+  out.nis = nis;
+  out.accepted = passed || reacquire;
+  out.reacquired = reacquire;
+  if (reacquire) {
+    // α = yᵀ (H P Hᵀ)⁻¹ y / target, then the ordinary update against α P (eskf.py, same order).
+    const Mat3 HPHt_raw = m.H * PHt;
+    const Mat3 HPHt = sym<3>(HPHt_raw);
+    const Vec3 a = Eigen::PartialPivLU<Mat3>(HPHt).solve(y);
+    const double nis_pred = y(0) * a(0) + y(1) * a(1) + y(2) * a(2);
+    out.alpha = nis_pred / cfg_.reacq_nis_target;
+    const Mat15 P_scaled = out.alpha * P_;
+    P_ = sym<kNErr>(P_scaled);
+    PHt = P_ * m.H.transpose();
+    const Mat3 S2_raw = m.H * PHt + R_meas;
+    S = sym<3>(S2_raw);
+    lu.compute(S);
+    ++reacquisitions_;
+  }
+  out.S = S;
 
   t_ns_ = fix.t_ns;
   dx_.setZero();
-  if (accepted) {
+  if (out.accepted) {
+    consecutive_rejections_ = 0;
     const Mat15x3 K = lu.solve(PHt.transpose()).transpose();  // P Hᵀ S⁻¹ (S, P symmetric)
     dx_ = K * y;
     const Mat15 IKH = Mat15::Identity() - K * m.H;
@@ -141,14 +168,9 @@ UpdateResult Eskf::update_position(const PositionFix& fix, const bool inject) {
     }
   } else {
     ++rejections_;
+    ++consecutive_rejections_;
   }
   check();
-  UpdateResult out;
-  out.t_ns = fix.t_ns;
-  out.y = y;
-  out.S = S;
-  out.nis = nis;
-  out.accepted = accepted;
   return out;
 }
 

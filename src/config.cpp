@@ -115,7 +115,8 @@ RunConfig from_node(const YAML::Node& root) {
     }
   }
   if (const YAML::Node n = root["filter"]) {
-    check_keys(n, "filter", {"discretization", "reset", "gate", "check_psd", "psd_tol"});
+    check_keys(n, "filter", {"discretization", "reset", "gate", "check_psd", "psd_tol", "reacq_after",
+                      "reacq_nis_target"});
     if (n["discretization"]) {
       e.discretization = parse_discretization(n["discretization"].as<std::string>());
     }
@@ -134,6 +135,23 @@ RunConfig from_node(const YAML::Node& root) {
     }
     if (n["psd_tol"]) {
       e.psd_tol = read_double(n["psd_tol"], "filter.psd_tol");
+    }
+    if (n["reacq_after"] && !n["reacq_after"].IsNull()) {
+      e.reacq_after = n["reacq_after"].as<int>();
+    }
+    if (n["reacq_nis_target"]) {
+      e.reacq_nis_target = read_double(n["reacq_nis_target"], "filter.reacq_nis_target");
+    }
+  }
+  if (e.reacq_after.has_value()) {
+    if (!e.gate.has_value()) {
+      throw std::runtime_error("config: `filter.reacq_after` needs the gate");
+    }
+    if (*e.reacq_after < 1) {
+      throw std::runtime_error("config: `filter.reacq_after` must be >= 1");
+    }
+    if (!(e.reacq_nis_target > 0.0 && e.reacq_nis_target <= *e.gate)) {
+      throw std::runtime_error("config: `filter.reacq_nis_target` must be in (0, gate]");
     }
   }
 

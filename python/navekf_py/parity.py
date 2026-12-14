@@ -37,6 +37,7 @@ class Case:
     P0: np.ndarray
     cfg: EskfConfig
     expect_rejections: bool = False  # the scenario must exercise the gate
+    expect_reacquisitions: bool = False  # the scenario must exercise the re-acquisition rule
 
 
 class RecordingESKF(ESKF):
@@ -114,6 +115,25 @@ def lockout() -> Case:
     return Case(r.imu_consistent, fixes, r.truth.state(0), P0_DEFAULT, cfg, expect_rejections=True)
 
 
+def lockout_reacq() -> Case:
+    """The lock-out scenario with the E5 re-acquisition rule on: the rule fires and the filter follows the fixes again."""
+    case = lockout()
+    case.cfg = EskfConfig(noise=NOISE, lever_arm=LEVER, reacq_after=5)
+    case.expect_reacquisitions = True
+    return case
+
+
+def reacq_lever_correlated() -> Case:
+    """Re-acquisition with a lever arm and a fully correlated ``P₀``, after a 5 s gap and a 25 m jump of the fixes."""
+    r = _noisy_run(12.0, seed=8, dropouts=[[4.0, 9.0]])
+    x0 = r.truth.state(0)
+    P0 = eskf.static_init_P0(x0, 5.0, NOISE, sigma_ba0=0.05, sigma_yaw=0.05, sigma_p=1.0)
+    offset = np.array([0.0, 25.0, -5.0])
+    fixes = [PositionFix(f.t_ns, f.p_W + (offset if int(f.t_ns) >= 9 * 10**9 else 0.0), f.sigma) for f in r.gps]
+    cfg = EskfConfig(noise=NOISE, lever_arm=LEVER, reacq_after=3, reacq_nis_target=2.0)
+    return Case(r.imu_analytic, fixes, x0, P0, cfg, expect_rejections=True, expect_reacquisitions=True)
+
+
 def option(discretization: str, reset: str, gate: float | None = eskf.GATE_99_3DOF) -> Callable[[], Case]:
     """A 10 s noisy run on the analytic stream with a fully correlated ``P₀`` and one outlier."""
 
@@ -132,6 +152,8 @@ SCENARIOS: dict[str, Callable[[], Case]] = {
     "golden_noise_free": golden,
     "noisy_dropout_outliers": noisy,
     "lockout": lockout,
+    "lockout_reacq": lockout_reacq,
+    "reacq_lever_correlated": reacq_lever_correlated,
     "first_jr": option("first", "jr"),
     "first_identity": option("first", "identity"),
     "second_jr": option("second", "jr"),
@@ -159,7 +181,9 @@ def config_yaml(case: Case) -> str:
         f"sigma_ba: {n.sigma_ba:.17g}, sigma_bg: {n.sigma_bg:.17g}}}\n"
         f"gps: {{lever_arm: {_yaml_list(c.lever_arm)}}}\n"
         f"filter: {{discretization: {c.discretization}, reset: {c.reset}, gate: {gate}, "
-        f"check_psd: {'true' if c.check_psd else 'false'}, psd_tol: {c.psd_tol:.17g}}}\n"
+        f"check_psd: {'true' if c.check_psd else 'false'}, psd_tol: {c.psd_tol:.17g}, "
+        f"reacq_after: {'null' if c.reacq_after is None else int(c.reacq_after)}, "
+        f"reacq_nis_target: {c.reacq_nis_target:.17g}}}\n"
         "initial:\n"
         f"  p: {_yaml_list(x.p)}\n"
         f"  v: {_yaml_list(x.v)}\n"

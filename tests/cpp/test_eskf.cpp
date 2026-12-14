@@ -220,7 +220,7 @@ TEST(Gate, NanNisIsRejected) {
   EXPECT_EQ(f.x().p, x.p);
 }
 
-// The known lock-out, ported on purpose (E6 fixes it): once the estimate is far outside the
+// The known lock-out, with the E5 re-acquisition rule off (the default): once the estimate is far outside the
 // gate, every later fix is rejected, so the covariance never gets a chance to pull it back.
 TEST(Gate, PostOutageLockOutIsPortedAsIs) {
   ConsistentRun r = simulate_consistent(10.0, Vec3::Zero());
@@ -241,6 +241,81 @@ TEST(Gate, PostOutageLockOutIsPortedAsIs) {
       });
   EXPECT_EQ(accepted_after, 0U);
   EXPECT_EQ(rejected_after, 51U);
+}
+
+// ----------------------------------------------------------- re-acquisition (E5)
+
+// The same lock-out with the rule on: it fires on the 5th consecutive rejection, the scaled
+// covariance passes the fix, and the filter follows the shifted fixes afterwards.
+TEST(Reacquisition, FiresOnTheNthConsecutiveRejectionAndEndsTheLockOut) {
+  ConsistentRun r = simulate_consistent(10.0, Vec3::Zero());
+  for (PositionFix& fix : r.fixes) {
+    if (fix.t_ns >= 5000000000) {
+      fix.p_W.x() += 30.0;
+    }
+  }
+  EskfConfig cfg = base_config();
+  cfg.reacq_after = 5;
+  Eskf f(r.truth[0], default_P0(), cfg);
+  std::vector<UpdateResult> after;
+  run(f, std::span<const ImuSample>(r.imu), std::span<const PositionFix>(r.fixes), no_hook,
+      [&](const Eskf&, const int kind, const UpdateResult* u) {
+        if (kind == kRowUpdate && u->t_ns >= 5000000000) {
+          after.push_back(*u);
+        }
+      });
+  ASSERT_EQ(after.size(), 51U);
+  for (std::size_t i = 0; i < 4; ++i) {
+    EXPECT_FALSE(after[i].accepted) << i;
+  }
+  EXPECT_TRUE(after[4].accepted);
+  EXPECT_TRUE(after[4].reacquired);
+  EXPECT_GT(after[4].nis, *cfg.gate);
+  EXPECT_GT(after[4].alpha, *cfg.gate / cfg.reacq_nis_target);
+  // NIS against the scaled covariance (S is reported after scaling) is at most the target.
+  const Vec3 Sinv_y = after[4].S.partialPivLu().solve(after[4].y);
+  EXPECT_LE(after[4].y.dot(Sinv_y), cfg.reacq_nis_target);
+  EXPECT_GE(f.reacquisitions(), 1U);
+  EXPECT_TRUE(after.back().accepted);
+  EXPECT_LT(std::abs(f.x().p.x() - (r.truth.back().p.x() + 30.0)), 1.0);
+}
+
+// Off by default; with it on, a run with only isolated rejections is bit-identical to off.
+TEST(Reacquisition, IsOffByDefaultAndChangesNothingWithoutARunOfRejections) {
+  EXPECT_FALSE(EskfConfig{}.reacq_after.has_value());
+  ConsistentRun r = simulate_consistent(10.0, Vec3::Zero());
+  r.fixes[20].p_W.x() += 20.0;
+  r.fixes[60].p_W.y() -= 20.0;
+  EskfConfig on = base_config();
+  on.reacq_after = 2;
+  Eskf a(r.truth[0], default_P0(), base_config());
+  Eskf b(r.truth[0], default_P0(), on);
+  run(a, std::span<const ImuSample>(r.imu), std::span<const PositionFix>(r.fixes), no_hook, no_row);
+  run(b, std::span<const ImuSample>(r.imu), std::span<const PositionFix>(r.fixes), no_hook, no_row);
+  EXPECT_EQ(a.rejections(), 2U);
+  EXPECT_EQ(b.rejections(), 2U);
+  EXPECT_EQ(b.reacquisitions(), 0U);
+  EXPECT_EQ(a.x().p, b.x().p);
+  EXPECT_EQ(a.x().q, b.x().q);
+  EXPECT_EQ(a.P(), b.P());
+}
+
+TEST(Reacquisition, AcceptingAFixResetsTheCount) {
+  const State x = random_state();
+  EskfConfig cfg = base_config();
+  cfg.reacq_after = 3;
+  Eskf f(x, default_P0(), cfg);
+  PositionFix far;
+  far.p_W = x.p + Vec3::Constant(50.0);
+  EXPECT_FALSE(f.update_position(far).accepted);
+  EXPECT_FALSE(f.update_position(far).accepted);
+  EXPECT_EQ(f.consecutive_rejections(), 2U);
+  PositionFix near;
+  near.p_W = f.x().p;
+  EXPECT_TRUE(f.update_position(near).accepted);
+  EXPECT_EQ(f.consecutive_rejections(), 0U);
+  EXPECT_FALSE(f.update_position(far).accepted);
+  EXPECT_EQ(f.reacquisitions(), 0U);
 }
 
 // ------------------------------------------------------------------------ update

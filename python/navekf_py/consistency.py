@@ -61,6 +61,8 @@ class McConfig:
     discretization: str = "first"
     reset: str = "jr"
     gate: float | None = EskfConfig.__dataclass_fields__["gate"].default
+    reacq_after: int | None = None  # E5 re-acquisition rule; None = off (E2)
+    reacq_nis_target: float = 3.0
 
 
 @dataclass
@@ -75,6 +77,7 @@ class McResult:
     accepted: np.ndarray  # (M, N)
     n_rejected: int
     runtime_s: float = 0.0
+    reacq_runs: np.ndarray = field(default_factory=lambda: np.zeros(0, np.int64))  # runs where the rule fired
 
 
 def _stack_runs(cfg: McConfig):
@@ -99,7 +102,8 @@ def monte_carlo(cfg: McConfig) -> McResult:
     imu, truth, fixes = _stack_runs(cfg)
     N = cfg.n_runs
     ecfg = EskfConfig(noise=cfg.sim.imu_noise, g=cfg.sim.g, lever_arm=np.asarray(cfg.sim.gps.lever_arm),
-                      discretization=cfg.discretization, reset=cfg.reset, gate=cfg.gate, log=False)  # fmt: skip
+                      discretization=cfg.discretization, reset=cfg.reset, gate=cfg.gate, log=False,
+                      reacq_after=cfg.reacq_after, reacq_nis_target=cfg.reacq_nis_target)  # fmt: skip
     truth0 = NominalState(*(a[0] for a in (truth.p, truth.v, truth.q, truth.ba, truth.bg)))
     # initial error of run i: its own stream, independent of the simulator's two (SeedSequence child 2)
     L = np.linalg.cholesky(cfg.P0_true)
@@ -136,6 +140,7 @@ def monte_carlo(cfg: McConfig) -> McResult:
         accepted=np.stack([u.accepted for u in ups]),
         n_rejected=len(f.rejections),
         runtime_s=time.perf_counter() - t_start,
+        reacq_runs=np.unique([r.run for r in f.reacquisitions]).astype(np.int64),
     )
 
 

@@ -19,24 +19,27 @@ C++20/Eigen, and evaluated on simulation, EuRoC and KITTI.
 | E2 | Python ESKF with GPS updates; NEES/NIS consistency (50 runs, 30 s dropout) | done |
 | E3 | C++20/Eigen port, matching Python to 1e-9 | done |
 | E4 | EuRoC machine hall: loader, static init, synthesized fixes, outages, evo ATE/RPE (5 sequences) | done |
-| E5 | KITTI | – |
-| E6 | Robustness (dropouts, outliers, gating) | – |
-| E7 | Tie-in with VoroNav | – |
+| E5 | Noise tuning (datasheet + Allan variance), post-outage re-acquisition rule, fault injection | done |
+| E6 | KITTI | – |
+| E7 | VoroNav tie-in (`v1.0.0`) | – |
+| E8 | Stereo VO | – |
 
 ## Layout
 
 ```
 python/navekf_py/   so3.py, types.py, sim.py, propagate.py, drift.py, frames.py, io.py, eskf.py, consistency.py, parity.py,
-                    euroc.py, euroc_eval.py, euroc_fixture.py
+                    euroc.py, euroc_eval.py, euroc_fixture.py, allan.py, faults.py
 configs/sim.yaml    simulator config (trajectory, IMU noise densities, GPS)
 configs/e2_consistency.yaml   E2 Monte Carlo: 120 s with a 30 s GPS dropout
 configs/euroc.yaml  E4: fix rate and sigma, outage windows, static init, untuned IMU noise
+configs/euroc_tuned.yaml   E5: the same with tuned IMU noise (scripts/tune_euroc_noise.py)
+configs/e5.yaml     E5: re-acquisition rule and fault-injection settings
 include/navekf/     C++ filter: types, so3, imu_model, eskf, config
 src/, apps/         the C++ library and the run_dataset CLI
 bench/              Google Benchmark: µs per propagate and update
 tests/              pytest suite; tests/cpp/ is the GoogleTest suite
 scripts/            check_derivation.py, plot_drift.py, run_consistency.py, export_parity.py,
-                    extract_euroc.py, run_euroc.py, diagnose_euroc.py
+                    extract_euroc.py, run_euroc.py, diagnose_euroc.py, run_allan.py, tune_euroc_noise.py, run_e5.py
 docs/DECISIONS.md   one line per design choice
 ```
 
@@ -78,5 +81,15 @@ E4 needs the EuRoC machine-hall data ([`docs/data.md`](docs/data.md), not in thi
 ```bash
 python -I scripts/run_euroc.py --seed-spread --write-results docs/results.md   # all tables and the outage figure, a few minutes
 ```
+
+E5 (same data and binary; `run_e5.py` needs no evo):
+
+```bash
+python -I scripts/run_allan.py --write-results docs/results.md          # Allan deviation on the simulator, ~15 s
+python -I scripts/tune_euroc_noise.py --write-results docs/results.md   # tuned noise from datasheet + ground-truth residuals
+python -I scripts/run_e5.py --write-results docs/results.md             # outages tuned vs untuned, rule, faults, MC; ~45 min
+```
+
+The re-acquisition rule is off unless `filter.reacq_after` is set (Python `EskfConfig.reacq_after`).
 
 `include/navekf/config.hpp` documents the YAML format, and `apps/run_dataset.cpp` the CSV columns.

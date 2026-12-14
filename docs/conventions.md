@@ -161,6 +161,7 @@ says which stream it used.
 
 - Trajectories: TUM format, `t x y z qx qy qz qw`, `t` in seconds (`%.9f`).
 - Per-step filter log: one row per IMU step or update with `t_ns`, state, the
-  diagonal of `P`, and for updates `NIS`, `accepted`.
+  diagonal of `P`, and for updates `NIS`, `accepted` (0 rejected, 1 passed the gate, 2 accepted by the E5
+  re-acquisition rule with `NIS` above the gate).
 - Random numbers: every run takes an explicit `seed`; Monte Carlo run `i` uses
   `seed + i`. Never use the global NumPy RNG (`np.random.default_rng(seed)` only).

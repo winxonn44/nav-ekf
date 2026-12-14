@@ -60,8 +60,9 @@ def test_cpp_matches_python_at_every_step(binary, tmp_path, name):
     assert np.array_equal(np.isnan(py[:, -2]), ~updates)
     d_nis = np.abs(cpp[updates, -2] - py[updates, -2])
     rejected = int(np.sum(py[updates, -1] == 0))
+    reacquired = int(np.sum(py[updates, -1] == 2))
 
-    print(f"\nPARITY {name}: rows={len(py)} updates={int(updates.sum())} rejected={rejected} "
+    print(f"\nPARITY {name}: rows={len(py)} updates={int(updates.sum())} rejected={rejected} reacq={reacquired} "
           f"max|dstate|={d_state.max():.3e} max|dP|={d_P.max():.3e} max|dNIS|={d_nis.max():.3e}")  # fmt: skip
     assert d_state.max() <= TOL
     assert d_P.max() <= TOL
@@ -70,6 +71,7 @@ def test_cpp_matches_python_at_every_step(binary, tmp_path, name):
         assert rejected > 0
     else:
         assert rejected == 0
+    assert (reacquired > 0) == case.expect_reacquisitions
 
 
 def test_dropout_and_lockout_are_really_exercised(binary, tmp_path):

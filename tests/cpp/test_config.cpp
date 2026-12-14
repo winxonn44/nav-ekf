@@ -54,6 +54,23 @@ filter: {discretization: vanloan, reset: identity, gate: null, check_psd: true, 
   EXPECT_EQ(c.t0_ns, 1403636579758555392LL);  // int64 ns survive exactly
 }
 
+TEST(Config, ReadsTheReacquisitionRule) {
+  const RunConfig off = parse_config(std::string("filter: {reacq_after: null}\n") + kInitial);
+  EXPECT_FALSE(off.eskf.reacq_after.has_value());
+  EXPECT_EQ(off.eskf.reacq_nis_target, 3.0);
+  const RunConfig on =
+      parse_config(std::string("filter: {reacq_after: 5, reacq_nis_target: 2.5}\n") + kInitial);
+  EXPECT_EQ(on.eskf.reacq_after, 5);
+  EXPECT_EQ(on.eskf.reacq_nis_target, 2.5);
+  EXPECT_THROW(parse_config(std::string("filter: {reacq_after: 0}\n") + kInitial),
+               std::runtime_error);
+  EXPECT_THROW(parse_config(std::string("filter: {gate: null, reacq_after: 5}\n") + kInitial),
+               std::runtime_error);
+  EXPECT_THROW(parse_config(std::string("filter: {reacq_after: 5, reacq_nis_target: 20.0}\n") +
+                            kInitial),
+               std::runtime_error);
+}
+
 TEST(Config, FullPrecisionNumbersRoundTripBitForBit) {
   for (const double value : {0.1, 1.0 / 3.0, 2.7182818284590451e-5, -1.2345678901234567e+200,
                              4.9406564584124654e-324, 11.344866730144373}) {

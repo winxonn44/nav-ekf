@@ -31,6 +31,14 @@ Injection and reset (derivation §6): ``x̂ ← x̂ ⊞ δx̂`` (``q`` normalize
 ``P ← G_r P G_rᵀ`` with ``G_r = blockdiag(I, I, J_r(δθ̂), I, I)`` (``"jr"``,
 default) or ``G_r = I`` (``"identity"``); symmetrize; ``δx̂ ← 0``.
 
+**Re-acquisition rule** (E5, off unless ``reacq_after`` is set): a fix rejected by the gate when the
+``reacq_after − 1`` fixes before it were rejected too is accepted anyway, after scaling the whole covariance
+``P ← α P`` with ``α = yᵀ (H P Hᵀ)⁻¹ y / reacq_nis_target``. Since ``R_meas ⪰ 0``, the NIS against the scaled ``P`` is
+at most ``reacq_nis_target`` (3 by default, the mean of χ²(3)), so the fix always passes; the update is then the
+ordinary Joseph update. Each use is kept in ``ESKF.reacquisitions``, logged at WARNING, and marked ``accepted = 2``
+in the log (``nis`` is the NIS that failed the gate). Accepting a fix resets the count. When the rule never fires,
+nothing in the filter differs from the rule being off.
+
 Fixes must land on IMU timestamps (true for the simulator: 200 Hz IMU, 10 Hz
 GPS); :func:`run` raises otherwise. Datasets (E4+) will need a split step.
 """
@@ -169,6 +177,8 @@ class EskfConfig:
     check_psd: bool = False  # min-eigenvalue check of P after every step
     psd_tol: float = 0.0  # fail if min eig(P) < −psd_tol · max eig(P)
     log: bool = True  # keep the per-step log (conventions §8)
+    reacq_after: int | None = None  # re-acquisition rule: fires on this many consecutive rejections; None = off
+    reacq_nis_target: float = 3.0  # NIS the scaled covariance is sized for (≤ gate)
 
     def __post_init__(self):
         if self.discretization not in DISCRETIZATIONS:
@@ -176,6 +186,14 @@ class EskfConfig:
         if self.reset not in RESETS:
             raise ValueError(f"reset must be one of {RESETS}")
         self.lever_arm = np.asarray(self.lever_arm, dtype=float)
+        if self.reacq_after is not None:
+            if self.gate is None:
+                raise ValueError("reacq_after needs the gate")
+            if int(self.reacq_after) < 1:
+                raise ValueError("reacq_after must be >= 1")
+            if not 0.0 < self.reacq_nis_target <= self.gate:
+                raise ValueError("reacq_nis_target must be in (0, gate]")
+            self.reacq_after = int(self.reacq_after)
 
 
 @dataclass
@@ -184,7 +202,8 @@ class UpdateResult:
     y: np.ndarray  # (..., 3) innovation z − ẑ
     S: np.ndarray  # (..., 3, 3) innovation covariance
     nis: np.ndarray  # (...,) yᵀ S⁻¹ y
-    accepted: np.ndarray  # (...,) bool, NIS ≤ gate
+    accepted: np.ndarray  # (...,) bool, NIS ≤ gate or re-acquired
+    reacquired: np.ndarray | None = None  # (...,) bool, accepted by the re-acquisition rule (NIS > gate)
 
 
 @dataclass
@@ -194,11 +213,21 @@ class Rejection:
     nis: float
 
 
+@dataclass
+class Reacquisition:
+    t_ns: int
+    run: int | None  # index into the batch, None for a single run
+    nis: float  # the NIS that failed the gate
+    alpha: float  # P was scaled by this before the update
+    rejected_before: int  # consecutive rejections before this fix
+
+
 class StepLog:
     """One row per IMU step or update (conventions §8): ``t_ns``, kind, state (16), ``diag P`` (15), NIS, accepted.
 
     ``kind`` is 0 for an IMU step (posterior after propagation) and 1 for an
-    update (after injection and reset). IMU rows have ``nis = nan``, ``accepted = True``.
+    update (after injection and reset). IMU rows have ``nis = nan``, ``accepted = 1``.
+    ``accepted`` is 0 (rejected), 1 (passed the gate) or 2 (re-acquired despite the gate).
     """
 
     def __init__(self):
@@ -215,7 +244,7 @@ class StepLog:
         self.x.append(x.as_vector())
         self.P_diag.append(np.diagonal(P, axis1=-2, axis2=-1).copy())
         self.nis.append(np.asarray(nis, dtype=float))
-        self.accepted.append(np.asarray(accepted, dtype=bool))
+        self.accepted.append(np.asarray(accepted, dtype=np.int8))
 
     def __len__(self) -> int:
         return len(self.t_ns)
@@ -249,6 +278,8 @@ class ESKF:
         self.Qc = cfg.noise.Qc()
         self.log = StepLog() if cfg.log else None
         self.rejections: list[Rejection] = []
+        self.reacquisitions: list[Reacquisition] = []
+        self.consecutive_rejections = np.zeros(batch, dtype=np.int64)
         self.min_eig: float | None = None
         self._check()
 
@@ -288,7 +319,11 @@ class ESKF:
     # -------------------------------------------------------------- update
 
     def update_position(self, fix: PositionFix, inject: bool = True) -> UpdateResult:
-        """Position update with NIS gate and Joseph form; then injection and reset (unless ``inject=False``)."""
+        """Position update with NIS gate and Joseph form; then injection and reset (unless ``inject=False``).
+
+        With ``reacq_after`` set, a rejection that completes a run of ``reacq_after`` consecutive rejections is
+        turned into an acceptance against ``α P`` (module docstring).
+        """
         R_meas = fix.R_meas
         z_hat, H = position_model(self.x, self.cfg.lever_arm)
         y = np.asarray(fix.p_W, dtype=float) - z_hat
@@ -296,7 +331,22 @@ class ESKF:
         PHt = self.P @ Ht
         S = sym(H @ PHt + R_meas)
         nis = np.sum(y * np.linalg.solve(S, y[..., None])[..., 0], -1)
-        accepted = np.ones(np.shape(nis), bool) if self.cfg.gate is None else nis <= self.cfg.gate
+        passed = np.ones(np.shape(nis), bool) if self.cfg.gate is None else nis <= self.cfg.gate
+
+        reacq = np.zeros(np.shape(nis), bool)
+        if self.cfg.reacq_after is not None:
+            reacq = ~passed & (self.consecutive_rejections + 1 >= self.cfg.reacq_after)
+        alpha = None
+        if np.any(reacq):
+            # P ← α P only for the runs that re-acquire; α = yᵀ (H P Hᵀ)⁻¹ y / target ≥ NIS / target > 1
+            HPHt = sym(H @ PHt)
+            nis_pred = np.sum(y * np.linalg.solve(HPHt, y[..., None])[..., 0], -1)
+            alpha = np.where(reacq, nis_pred / self.cfg.reacq_nis_target, 1.0)
+            P_scaled = sym(alpha[..., None, None] * self.P)
+            self.P = np.where(reacq[..., None, None], P_scaled, self.P)
+            PHt = self.P @ Ht
+            S = sym(H @ PHt + R_meas)
+        accepted = passed | reacq
 
         K = np.swapaxes(np.linalg.solve(S, np.swapaxes(PHt, -1, -2)), -1, -2)  # P Hᵀ S⁻¹ (S, P symmetric)
         dx = (K @ y[..., None])[..., 0]
@@ -312,12 +362,21 @@ class ESKF:
             run = None if acc.ndim == 0 else int(i)
             self.rejections.append(Rejection(int(fix.t_ns), run, nis_i))
             log.info("rejected fix t_ns=%d run=%s NIS=%.2f > %.3f", int(fix.t_ns), run, nis_i, self.cfg.gate)
+        for i in np.flatnonzero(np.ravel(reacq)):
+            run = None if acc.ndim == 0 else int(i)
+            r = Reacquisition(int(fix.t_ns), run, float(np.ravel(nis)[i]), float(np.ravel(alpha)[i]),
+                              int(np.ravel(self.consecutive_rejections)[i]))  # fmt: skip
+            self.reacquisitions.append(r)
+            log.warning("re-acquired fix t_ns=%d run=%s NIS=%.2f after %d rejections: P scaled by %.4g",
+                        r.t_ns, run, r.nis, r.rejected_before, r.alpha)  # fmt: skip
+        self.consecutive_rejections = np.where(acc, 0, self.consecutive_rejections + 1)
         if inject:
             self.inject_and_reset(mask=acc)
         self._check()
+        flag = acc.astype(np.int8) + reacq.astype(np.int8)
         if self.log is not None:
-            self.log.append(self.t_ns, 1, self.x, self.P, nis, accepted)
-        return UpdateResult(np.int64(fix.t_ns), y, S, nis, accepted)
+            self.log.append(self.t_ns, 1, self.x, self.P, nis, flag)
+        return UpdateResult(np.int64(fix.t_ns), y, S, nis, accepted, reacq)
 
     def inject_and_reset(self, mask: np.ndarray | None = None) -> None:
         """``x̂ ← x̂ ⊞ δx̂``, ``P ← G_r P G_rᵀ``, ``δx̂ ← 0``. Runs with ``mask`` False are left untouched."""

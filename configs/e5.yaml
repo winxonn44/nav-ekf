@@ -1,0 +1,26 @@
+# E5: re-acquisition rule and fault injection (scripts/run_e5.py, docs/results.md). Units SI.
+# All of this was fixed before the first E5 run that used it.
+
+# Re-acquisition rule (python/navekf_py/eskf.py): on the reacq_after-th consecutive gate rejection, scale P by
+# alpha = y^T (H P H^T)^-1 y / nis_target and accept the fix. 5 fixes = 0.5 s at 10 Hz; in the 10 E4/E5 no-outage
+# EuRoC runs the longest run of rejections is 4 (untuned) and 1 (tuned).
+reacq:
+  after: 5
+  nis_target: 3.0           # the mean of chi2(3)
+
+# EuRoC outage tables: configs/euroc.yaml (untuned) against configs/euroc_tuned.yaml, rule off and on, over the
+# outages.fix_seeds fix-noise seeds of those configs. Recovery is scored recovery_s after the outage ends.
+euroc_configs: [euroc.yaml, euroc_tuned.yaml]
+
+# Fault injection. Jumps: each scheduled fix independently, displaced by jump_m in a uniformly random direction.
+# Dropouts: bursts starting as a Poisson process of rate dropout_rate_hz, lengths uniform in dropout_s; a burst
+# removes every fix in it (jumps included). No faults in the first warmup_s (the filter is still converging), and
+# bursts end before the last 5 s of fixes. Seeds: run/sequence i, seed j use SeedSequence(seed + 100 j + i, spawn 3).
+faults:
+  jump_m: 20.0
+  jump_prob: 0.02           # per fix: one every 5 s at 10 Hz
+  dropout_rate_hz: 0.025    # one burst every 40 s on average
+  dropout_s: [2.0, 20.0]
+  warmup_s: 20.0
+  seeds: 10                 # EuRoC: fix-noise and fault seeds per sequence (5 sequences)
+  sim_runs: 50              # simulator: runs of configs/e2_consistency.yaml with its fixed dropout removed

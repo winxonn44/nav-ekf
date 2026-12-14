@@ -100,6 +100,7 @@ struct Options {
   Discretization discretization;
   Reset reset;
   bool check_psd;
+  bool reacq = false;
 };
 
 class NoAlloc : public ::testing::TestWithParam<Options> {};
@@ -108,6 +109,9 @@ TEST_P(NoAlloc, FilterLoopDoesNotTouchTheHeap) {
   const test::ConsistentRun r = test::simulate_consistent(1.0, test::lever_arm());
   std::vector<PositionFix> fixes = r.fixes;
   fixes[3].p_W.x() += 50.0;  // an outlier, so the rejection path runs too
+  if (GetParam().reacq) {
+    fixes[4].p_W.x() += 50.0;  // a second one in a row: the re-acquisition path runs
+  }
 
   EskfConfig cfg;
   cfg.noise = test::default_noise();
@@ -115,6 +119,9 @@ TEST_P(NoAlloc, FilterLoopDoesNotTouchTheHeap) {
   cfg.discretization = GetParam().discretization;
   cfg.reset = GetParam().reset;
   cfg.check_psd = GetParam().check_psd;
+  if (GetParam().reacq) {
+    cfg.reacq_after = 2;
+  }
   Eskf f(r.truth[0], test::default_P0(), cfg);
 
   const std::size_t before = g_new_calls.load();
@@ -141,7 +148,14 @@ TEST_P(NoAlloc, FilterLoopDoesNotTouchTheHeap) {
 
   EXPECT_EQ(after - before, 0U);
   EXPECT_EQ(rows, r.imu.size() - 1 + fixes.size());
-  EXPECT_EQ(rejected, 1U);
+  if (GetParam().reacq) {
+    // The rule accepts the second outlier, so later good fixes are rejected and re-acquired too.
+    EXPECT_GE(rejected, 1U);
+    EXPECT_GE(f.reacquisitions(), 1U);
+  } else {
+    EXPECT_EQ(rejected, 1U);
+    EXPECT_EQ(f.reacquisitions(), 0U);
+  }
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -152,7 +166,9 @@ INSTANTIATE_TEST_SUITE_P(
                       Options{Discretization::kSecond, Reset::kJr, false},
                       Options{Discretization::kSecond, Reset::kIdentity, false},
                       Options{Discretization::kVanLoan, Reset::kJr, false},
-                      Options{Discretization::kVanLoan, Reset::kIdentity, false}),
+                      Options{Discretization::kVanLoan, Reset::kIdentity, false},
+                      Options{Discretization::kFirst, Reset::kJr, false, true},
+                      Options{Discretization::kFirst, Reset::kJr, true, true}),
     [](const auto& param) { return std::to_string(param.index); });
 
 TEST(NoAllocControl, OperatorNewCounterSeesAnAllocation) {

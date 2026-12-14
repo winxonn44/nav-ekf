@@ -12,6 +12,11 @@
 //      c. Φ, Q_d from F, G Q_c Gᵀ, dt,
 //      d. P ← Φ P Φᵀ + Q_d, P ← ½(P + Pᵀ), optional min-eigenvalue check.
 //
+// Re-acquisition rule (E5; off unless reacq_after is set): a fix the gate rejects, when the
+// reacq_after − 1 fixes before it were rejected too, is accepted after P ← α P with
+// α = yᵀ (H P Hᵀ)⁻¹ y / reacq_nis_target, which bounds its NIS by the target. Each use counts in
+// reacquisitions() and is flagged in UpdateResult (the CLI logs it as accepted = 2).
+//
 // Nothing in propagate(), update_position(), inject_and_reset() or run() touches the heap
 // (tests/cpp/test_no_alloc.cpp), except to build the message of an exception.
 #pragma once
@@ -76,14 +81,18 @@ struct EskfConfig {
   std::optional<double> gate = kGate99_3dof;  ///< NIS threshold; nullopt disables the gate
   bool check_psd = false;                     ///< min-eigenvalue check of P after every step
   double psd_tol = 0.0;                       ///< fail if min eig(P) < −psd_tol · max eig(P)
+  std::optional<int> reacq_after;  ///< re-acquire on this many consecutive rejections; nullopt = off
+  double reacq_nis_target = 3.0;   ///< NIS the scaled covariance is sized for (≤ gate)
 };
 
 struct UpdateResult {
   std::int64_t t_ns = 0;
   Vec3 y = Vec3::Zero();  ///< innovation z − ẑ
   Mat3 S = Mat3::Zero();  ///< innovation covariance
-  double nis = 0.0;       ///< yᵀ S⁻¹ y
-  bool accepted = false;  ///< NIS ≤ gate
+  double nis = 0.0;         ///< yᵀ S⁻¹ y, before any re-acquisition scaling
+  bool accepted = false;    ///< NIS ≤ gate, or re-acquired
+  bool reacquired = false;  ///< accepted by the re-acquisition rule although NIS > gate
+  double alpha = 1.0;       ///< factor P was scaled by (1 unless reacquired)
 };
 
 class Eskf {
@@ -107,6 +116,9 @@ class Eskf {
   std::int64_t t_ns() const { return t_ns_; }
   const EskfConfig& config() const { return cfg_; }
   std::size_t rejections() const { return rejections_; }
+  std::size_t reacquisitions() const { return reacquisitions_; }
+  /// Rejections since the last accepted fix.
+  std::size_t consecutive_rejections() const { return consecutive_rejections_; }
   /// Smallest eigenvalue of P at the last check (only with check_psd).
   std::optional<double> min_eig() const { return min_eig_; }
 
@@ -120,6 +132,8 @@ class Eskf {
   Mat12 Qc_;
   std::int64_t t_ns_ = 0;
   std::size_t rejections_ = 0;
+  std::size_t reacquisitions_ = 0;
+  std::size_t consecutive_rejections_ = 0;
   std::optional<double> min_eig_;
 };
 

@@ -10,6 +10,8 @@
 // Outputs (docs/conventions.md §8):
 //   out.tum  t x y z qx qy qz qw          one pose per IMU timestamp (posterior), w ≥ 0
 //   out.csv  t_ns,kind,<state 16>,<diag P 15>,nis,accepted   one row per IMU step or update
+//            accepted: 0 rejected, 1 passed the gate, 2 re-acquired by the rule (NIS > gate);
+//            every re-acquisition is also reported on stderr
 //
 // --parity replaces the diagonal of P by its upper triangle (row by row) and logs q exactly as
 // the filter holds it, with no w ≥ 0 sign fix. tests/test_cpp_parity.py compares that to Python.
@@ -171,7 +173,7 @@ void write_row(std::FILE* f, const Eskf& e, const int kind, const UpdateResult* 
     }
   }
   if (u != nullptr) {
-    std::fprintf(f, ",%.17g,%d\n", u->nis, u->accepted ? 1 : 0);
+    std::fprintf(f, ",%.17g,%d\n", u->nis, u->reacquired ? 2 : (u->accepted ? 1 : 0));
   } else {
     std::fputs(",nan,1\n", f);
   }
@@ -249,10 +251,14 @@ int run_app(const Args& a) {
       [&](const std::size_t k, const Eskf& e) { write_tum(tum.get(), imu[k].t_ns, e.x()); },
       [&](const Eskf& e, const int kind, const UpdateResult* u) {
         write_row(log.get(), e, kind, u, a.parity);
+        if (u != nullptr && u->reacquired) {
+          std::fprintf(stderr, "run_dataset: re-acquired fix t_ns=%lld NIS=%.6g, P scaled by %.6g\n",
+                       static_cast<long long>(u->t_ns), u->nis, u->alpha);
+        }
       });
 
-  std::fprintf(stderr, "run_dataset: %zu IMU samples, %zu fixes, %zu rejected\n", imu.size(),
-               fixes.size(), filter.rejections());
+  std::fprintf(stderr, "run_dataset: %zu IMU samples, %zu fixes, %zu rejected, %zu re-acquired\n",
+               imu.size(), fixes.size(), filter.rejections(), filter.reacquisitions());
   return 0;
 }
 

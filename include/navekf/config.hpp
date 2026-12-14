@@ -7,6 +7,8 @@
 //     gate: 11.344866730144373   # null disables the gate; omitted = this default
 //     check_psd: false
 //     psd_tol: 0.0
+//     reacq_after: null          # re-acquisition rule: consecutive rejections; null = off
+//     reacq_nis_target: 3.0
 //   initial:                     # required
 //     p: [0, 0, 0]
 //     v: [0, 0, 0]

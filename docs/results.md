@@ -370,3 +370,233 @@ python -I scripts/run_euroc.py --seed-spread --write-results docs/results.md   #
 python -I scripts/diagnose_euroc.py                              # the diagnostics above
 python -I scripts/run_euroc.py --sequences MH_01_easy MH_03_medium --scale-imu-white 30 --out results/euroc_diag   # the diagnostic
 ```
+
+## E5: noise tuning, re-acquisition, fault injection
+
+E4 left two problems: with the `sensor.yaml` noise the filter is overconfident during outages, and after 21–28 of the 45
+outages the 99% gate rejects every later fix (lock-out). E5 tunes the noise, adds a re-acquisition rule, and injects
+faults to measure what the gate catches. Config: [`configs/e5.yaml`](../configs/e5.yaml),
+[`configs/euroc_tuned.yaml`](../configs/euroc_tuned.yaml). As in E4, **the EuRoC fixes are synthesized** from ground
+truth (10 Hz, σ = 0.10 m).
+
+### Allan deviation, checked on the simulator
+
+`python/navekf_py/allan.py` computes the overlapping Allan deviation and reads the white-noise density `N` from the
+τ^−½ slope (at τ = 1 s) and the bias random walk `K` from the τ^+½ slope (`σ = K√(τ/3)`, read at τ = 3 s). On the
+simulator both are known:
+
+<!-- e5:tables:allan:start -->
+4 h of simulated still IMU at 200 Hz, seed 0, densities of `configs/sim.yaml`. N is read at τ = 1 s on the fitted τ^−½ line, K at τ = 3 s on the fitted τ^+½ line.
+
+| sensor | axis | N true | N recovered | error | τ range used [s] | K true | K recovered | error | τ range used [s] |
+|---|---|---|---|---|---|---|---|---|---|
+| accelerometer | x | 0.002 | 0.00201 | +0.5% | 0.005–0.33 | 0.003 | 0.00302 | +0.7% | 4.28–55.3 |
+| accelerometer | y | 0.002 | 0.00201 | +0.6% | 0.005–0.33 | 0.003 | 0.00318 | +5.9% | 3.38–224 |
+| accelerometer | z | 0.002 | 0.00201 | +0.5% | 0.005–0.33 | 0.003 | 0.00315 | +5.1% | 4.28–904 |
+| gyroscope | x | 0.00017 | 0.00017 | +0.2% | 0.005–4.28 | 2e-05 | 1.95e-05 | -2.5% | 55.3–282 |
+| gyroscope | y | 0.00017 | 0.000171 | +0.4% | 0.005–4.28 | 2e-05 | 1.93e-05 | -3.6% | 111–224 |
+| gyroscope | z | 0.00017 | 0.00017 | +0.1% | 0.005–4.28 | 2e-05 | 1.92e-05 | -3.9% | 43.8–356 |
+<!-- e5:tables:allan:end -->
+
+![Allan deviation on the simulator](figures/e5_allan_sim.png)
+
+`N` comes back within 0.6% on every axis. `K` comes back within 6%: the τ^+½ branch rests on a few long, highly
+correlated clusters (only 4 h / τ independent samples), so its scatter is what the estimator allows, not a bias.
+Unit tests (`tests/test_allan.py`) also check the cumulative-sum estimator against the cluster-average definition.
+
+**No Allan result on EuRoC.** An Allan characterization needs the sensor still, for hours (the τ^+½ branch needs τ of
+tens to hundreds of seconds). Only MH_05 begins still, for 3 s; in the others the longest still segment the filter
+could use is 2–8 s, found 10–30 s into the recording (E4 data table). That supports nothing beyond τ ≈ 1 s and no random-walk estimate, so none is
+claimed, and no other dataset was downloaded.
+
+### Tuned noise: datasheet and ground-truth residuals
+
+The tuned densities come from the ADIS16448 datasheet and from the residual of the IMU against ground truth in flight
+(`scripts/tune_euroc_noise.py`): `r_g = ω_m − b_g − ω_GT`, `r_a = a_m − b_a − R_GTᵀ(v̇_GT + g e_z)`, over the span each
+filter runs on. The residual is everything the filter must call noise when it is scored against this ground truth:
+vibration, unmodelled motion and ground-truth error. Its Allan deviation is a convenient way to read its density at the
+filter's time scale. It is **not** a sensor characterization: flight is not stationary, and ground-truth attitude is
+estimated from these same gyros, so the gyro residual is a lower bound. The rule (fixed before any tuned filter run):
+white density = max(datasheet, median over the five sequences of the axis-RMS residual Allan deviation at τ = 1 s);
+bias random walks stay at `sensor.yaml`, because the ground-truth bias tracks imply even less and the datasheet gives none.
+
+<!-- e5:tables:tuning:start -->
+| sequence | residual span [s] | accel σ(τ)√τ at τ = 0.1 / 1 / 10 s [m/s²/√Hz] | accel σ(1 s) x / y / z | gyro σ(τ)√τ at 0.1 / 1 / 10 s [rad/s/√Hz] | gyro σ(1 s) x / y / z | GT b_a random walk [m/s³/√Hz] | GT b_g random walk [rad/s²/√Hz] |
+|---|---|---|---|---|---|---|---|
+| MH_01_easy | 153 | 0.013 / 0.024 / 0.027 | 0.028 / 0.012 / 0.028 | 7.66e-04 / 5.90e-04 / 5.00e-04 | 6.5e-04 / 5.6e-04 / 5.6e-04 | 4.1e-05 | 3.0e-06 |
+| MH_02_easy | 121 | 0.012 / 0.021 / 0.018 | 0.024 / 0.012 / 0.025 | 7.50e-04 / 5.34e-04 / 3.54e-04 | 5.6e-04 / 5.3e-04 / 5.1e-04 | 1.5e-05 | 9.8e-07 |
+| MH_03_medium | 121 | 0.023 / 0.034 / 0.022 | 0.034 / 0.029 / 0.040 | 1.09e-03 / 8.25e-04 / 4.00e-04 | 8.8e-04 / 7.8e-04 / 8.1e-04 | 3.4e-05 | 8.0e-07 |
+| MH_04_difficult | 86 | 0.018 / 0.030 / 0.025 | 0.033 / 0.014 / 0.038 | 9.71e-04 / 6.41e-04 / 5.09e-04 | 7.0e-04 / 6.4e-04 / 5.8e-04 | 2.3e-05 | 6.7e-07 |
+| MH_05_difficult | 109 | 0.016 / 0.030 / 0.026 | 0.037 / 0.019 / 0.032 | 8.40e-04 / 5.95e-04 / 4.37e-04 | 6.8e-04 / 5.5e-04 / 5.4e-04 | 2.8e-05 | 3.9e-07 |
+
+| | σ_a [m/s²/√Hz] | σ_g [rad/s/√Hz] | σ_ba [m/s³/√Hz] | σ_bg [rad/s²/√Hz] |
+|---|---|---|---|---|
+| `sensor.yaml` (E4, untuned) | 0.002 | 0.0001697 | 0.003 | 1.939e-05 |
+| ADIS16448 datasheet | 0.00226 (0.23 mg/√Hz) | 0.000236 (0.0135 °/s/√Hz) | not given | not given |
+| ground-truth residual, median of 5 | 0.0302 | 0.000595 | 2.8e-05 | 8e-07 |
+| **tuned** (`configs/euroc_tuned.yaml`) | **0.03** (15.0×) | **0.00059** (3.5×) | 0.003 (kept) | 1.939e-05 (kept) |
+<!-- e5:tables:tuning:end -->
+
+The accelerometer moves 15× and the gyro 3.5×. That is smaller than E4's ×30 diagnostic, which overshot, and smaller
+than E4's 30–40× from the 5–40 Hz band. That band holds high-frequency content (vibration among it) that averages out
+over the 0.1 s between fixes; the residual at τ = 1 s is what accumulates. **The tuning is in-sample**: the same five flights are used to tune
+and to evaluate below.
+
+### Outages: tuned against untuned
+
+The E4 outage windows, rerun with the tuned noise over the same 10 fix-noise seeds (`fixes.seed + 100·j`). Each count is
+given as **seed 0 / median over seeds / range**. The untuned rows reproduce E4's spread table. Its seed-0 end errors
+match the E4 run to 5.9e-11 m (36 of 45 bit for bit; the other 9 are the MH_02 windows). The E5 records were produced in a
+different Python environment from E4's (a different numpy build), and ulp-level input differences grow over an outage, as
+E4's parity table shows. In the project's environment (numpy 2.5.4, the one E4 used), seed 0 reproduces all 9 MH_02 E4 end
+errors bit for bit with the E5 binary, so the C++ changes leave the rule-off filter unchanged. Rule off and rule on agree on everything up to the end of the outage
+(the script asserts it), so the drift columns are given once and lock-out twice.
+
+**Tuning removes the overconfidence; it does not reduce the drift.** Pooled over the five sequences, the windows
+leaving the per-axis 3σ envelope drop from a median of 23 to 2 of 29 (10 s), 9 to 2 of 10 (30 s) and 6 to 1 of 6
+(60 s). The norm envelope (`‖e‖ > 3√tr P_pp`) is left in 2 of the 450 tuned window-runs (untuned: 18–25 of 45 under each seed).
+The end error barely moves: medians of 3.1, 43 and 302 m, against 3.3, 48 and 317 m untuned. E4 already traced the
+drift to a floor that no noise setting removes. The tuned envelope is now on the cautious side: its 3σ radius at the end
+is 1.8–2.4× the median error (untuned: 0.9–1.2×). Lock-out without the rule falls from 24 to 6 of the 45 windows
+(sum of the medians) but does not go away. Per sequence the drift changes both ways (MH_02 60 s: 313 → 405 m;
+MH_05: 372 → 271 m), within the seed spread E4 measured.
+
+![Outage drift, tuned vs untuned](figures/e5_outage_tuned.png)
+
+<!-- e5:tables:outages:start -->
+| noise | outage [s] | windows | end error, median over windows [m] | 3σ radius at end, median [m] | left per-axis 3σ | left ‖e‖ envelope | locked out, rule off | locked out, rule on | error 5 s after the outage, median, rule off → on [m] |
+|---|---|---|---|---|---|---|---|---|---|
+| untuned | 10 | 29 | 3.3 / 3.3 / 2.9–3.6 | 3.9 / 3.9 / 3.9–3.9 | 22 / 23 / 22–26 | 9 / 11 / 8–13 | 12 / 12 / 10–16 | 0 / 0 / 0–0 | 6.46 → 0.07 |
+| untuned | 30 | 10 | 48.1 / 48.4 / 45.5–53.9 | 45.1 / 45.7 / 45.1–45.9 | 8 / 9 / 8–9 | 5 / 6 / 5–8 | 7 / 7 / 6–8 | 0 / 0 / 0–0 | 73.28 → 0.07 |
+| untuned | 60 | 6 | 317.8 / 317.3 / 300.8–338.8 | 283.2 / 283.6 / 282.0–286.5 | 5 / 6 / 5–6 | 4 / 4 / 3–6 | 5 / 5 / 4–5 | 0 / 0 / 0–0 | 389.52 → 0.07 |
+| tuned | 10 | 29 | 3.1 / 3.1 / 2.5–3.6 | 7.5 / 7.5 / 7.5–7.5 | 2 / 2 / 1–4 | 0 / 0 / 0–0 | 2 / 2 / 0–3 | 0 / 0 / 0–0 | 0.07 → 0.06 |
+| tuned | 30 | 10 | 40.1 / 42.8 / 39.3–47.7 | 79.1 / 79.4 / 79.1–79.5 | 3 / 2 / 1–3 | 0 / 0 / 0–1 | 2 / 2 / 1–3 | 0 / 0 / 0–0 | 0.08 → 0.07 |
+| tuned | 60 | 6 | 283.9 / 302.2 / 266.7–325.0 | 536.0 / 536.6 / 535.7–538.0 | 1 / 1 / 0–1 | 0 / 0 / 0–0 | 1 / 2 / 1–2 | 0 / 0 / 0–0 | 0.10 → 0.07 |
+<!-- e5:tables:outages:end -->
+
+<!-- e5:tables:outages_seq:start -->
+| sequence | outage [s] | windows | end error [m], untuned → tuned | left per-axis 3σ, untuned → tuned | left ‖e‖, untuned → tuned | locked out, rule off: untuned → tuned |
+|---|---|---|---|---|---|---|
+| MH_01_easy | 10 | 8 | 3.3 → 3.2 | 6.0 → 1.0 | 3.0 → 0.0 | 5.0 → 1.0 |
+| MH_01_easy | 30 | 3 | 58.3 → 64.9 | 3.0 → 1.0 | 3.0 → 0.0 | 3.0 → 2.0 |
+| MH_01_easy | 60 | 2 | 330.8 → 346.9 | 2.0 → 1.0 | 1.0 → 0.0 | 2.0 → 1.0 |
+| MH_02_easy | 10 | 6 | 2.7 → 2.3 | 5.0 → 0.0 | 2.0 → 0.0 | 2.0 → 0.0 |
+| MH_02_easy | 30 | 2 | 38.2 → 46.8 | 1.0 → 0.0 | 1.0 → 0.0 | 1.0 → 0.0 |
+| MH_02_easy | 60 | 1 | 313.4 → 405.1 | 1.0 → 0.0 | 1.0 → 0.0 | 1.0 → 1.0 |
+| MH_03_medium | 10 | 6 | 3.2 → 2.9 | 4.0 → 0.0 | 2.5 → 0.0 | 2.0 → 0.0 |
+| MH_03_medium | 30 | 2 | 30.8 → 28.8 | 2.0 → 0.0 | 1.0 → 0.0 | 0.0 → 0.0 |
+| MH_03_medium | 60 | 1 | 144.2 → 168.7 | 1.0 → 0.0 | 0.0 → 0.0 | 0.0 → 0.0 |
+| MH_04_difficult | 10 | 4 | 4.1 → 4.2 | 3.5 → 1.0 | 1.0 → 0.0 | 3.0 → 0.0 |
+| MH_04_difficult | 30 | 1 | 44.9 → 45.6 | 1.0 → 0.0 | 0.0 → 0.0 | 1.0 → 0.0 |
+| MH_04_difficult | 60 | 1 | 321.3 → 329.2 | 1.0 → 0.0 | 1.0 → 0.0 | 1.0 → 0.0 |
+| MH_05_difficult | 10 | 5 | 3.1 → 2.5 | 4.5 → 0.0 | 2.0 → 0.0 | 1.0 → 0.0 |
+| MH_05_difficult | 30 | 2 | 63.5 → 42.9 | 2.0 → 0.0 | 1.0 → 0.0 | 2.0 → 0.0 |
+| MH_05_difficult | 60 | 1 | 371.6 → 270.6 | 1.0 → 0.0 | 1.0 → 0.0 | 1.0 → 0.0 |
+<!-- e5:tables:outages_seq:end -->
+
+### Re-acquisition rule
+
+On the 5th consecutive gate rejection the filter scales its whole covariance by `α = yᵀ(HPHᵀ)⁻¹y / 3` and takes the
+fix with the ordinary Joseph update (derivation §5). Because `R_meas ⪰ 0`, the fix then always passes, with NIS ≤ 3.
+Scaling all of `P` keeps the position–velocity–attitude correlations built up while dead reckoning, so one fix corrects
+velocity and attitude too. Every use is logged: Python `ESKF.reacquisitions` and a WARNING; C++ `reacquisitions()` and
+stderr; both per-step logs set `accepted = 2`. The rule is off by default, and C++ matches Python to 2e-13 on two new
+parity scenarios that use it (`lockout_reacq`, `reacq_lever_correlated`, `tests/test_cpp_parity.py`).
+
+![Re-acquisition after 60 s outages](figures/e5_reacq.png)
+
+**With the rule on, no window ends locked out**, in either noise setting, under any of the 10 seeds (0 of 45 in
+every case). The rule fires at most once per window. Untuned, it fires on the 5th fix after every locked-out outage,
+0.4 s after the fixes return. Five seconds after the outage the median error is 0.07 m (worst 0.21 m), against 6.5,
+73 and 390 m (10, 30, 60 s windows) without the rule. With tuned noise most windows recover on their own (median
+0.07–0.10 m without the rule), and the rule only acts on the few that still lock out.
+
+**It does not change results without an outage.** The 10 no-outage EuRoC runs (E4's accuracy table, untuned and tuned)
+are bit-identical with the rule on (last two columns), and so is the E2 Monte Carlo without its dropout (below).
+
+<!-- e5:tables:accuracy:start -->
+| noise | sequence | ATE, no alignment [m] | fixes | rejected | longest run of rejections | mean NIS | rule on: log bit-identical | rule on: re-acquisitions |
+|---|---|---|---|---|---|---|---|---|
+| untuned | MH_01_easy | 0.092 | 1530 | 33 | 2 | 3.54 | yes | 0 |
+| untuned | MH_02_easy | 0.084 | 1214 | 18 | 4 | 3.31 | yes | 0 |
+| untuned | MH_03_medium | 0.083 | 1209 | 19 | 2 | 3.29 | yes | 0 |
+| untuned | MH_04_difficult | 0.086 | 860 | 20 | 2 | 3.40 | yes | 0 |
+| untuned | MH_05_difficult | 0.091 | 1095 | 15 | 2 | 3.32 | yes | 0 |
+| tuned | MH_01_easy | 0.070 | 1530 | 15 | 1 | 3.03 | yes | 0 |
+| tuned | MH_02_easy | 0.066 | 1214 | 6 | 1 | 2.92 | yes | 0 |
+| tuned | MH_03_medium | 0.070 | 1209 | 9 | 1 | 2.90 | yes | 0 |
+| tuned | MH_04_difficult | 0.066 | 860 | 10 | 1 | 2.91 | yes | 0 |
+| tuned | MH_05_difficult | 0.072 | 1095 | 6 | 1 | 2.84 | yes | 0 |
+<!-- e5:tables:accuracy:end -->
+
+The untuned ATE is E4's evo number to the last digit. **Tuned noise also helps with fixes**: ATE 0.066–0.072 m
+against 0.083–0.092 m, mean NIS 2.84–3.03 instead of 3.29–3.54, and 0.5–1.0% of fixes rejected at the 1% gate instead
+of 1.4–2.3%. That is close to what a consistent filter gives, but it is measured on the flights the noise was tuned on.
+
+With the E2 dropout (30 s), the rule changes only the runs where it fires:
+
+<!-- e5:tables:consistency:start -->
+| batch (N = 50) | seeds | NEES mean, off → on | NIS mean, off → on | rejected, off → on | runs where the rule fired | max \|ΔNEES\| over the other runs | runs with ≥ 10 s of rejections, off → on |
+|---|---|---|---|---|---|---|---|
+| 0 | 0–49 | 15.75 → 15.75 | 3.00 → 3.00 | 1.02% → 1.02% | 0  | 0.0e+00 | 0 → 0 |
+| 1 | 50–99 | 15.05 → 15.05 | 3.00 → 3.00 | 1.01% → 1.01% | 0  | 0.0e+00 | 0 → 0 |
+| 2 | 100–149 | 15.31 → 15.31 | 3.03 → 3.03 | 1.08% → 1.08% | 0  | 0.0e+00 | 0 → 0 |
+| 3 | 150–199 | 15.54 → 15.54 | 3.00 → 3.00 | 1.08% → 1.08% | 0  | 0.0e+00 | 0 → 0 |
+| 4 | 200–249 | 15.31 → 15.31 | 3.00 → 3.00 | 1.08% → 1.08% | 0  | 0.0e+00 | 0 → 0 |
+| 5 | 250–299 | 15.28 → 15.12 | 3.20 → 3.01 | 2.36% → 1.07% | 2 [266, 269] | 0.0e+00 | 2 → 0 |
+| 6 | 300–349 | 15.01 → 14.96 | 3.04 → 3.03 | 1.15% → 1.10% | 1 [317] | 0.0e+00 | 0 → 0 |
+| 7 | 350–399 | 15.88 → 15.84 | 3.03 → 3.02 | 1.03% → 0.97% | 1 [395] | 0.0e+00 | 0 → 0 |
+| 8 | 400–449 | 14.69 → 14.69 | 3.02 → 3.02 | 0.95% → 0.95% | 0  | 0.0e+00 | 0 → 0 |
+| 9 | 450–499 | 15.69 → 15.69 | 3.01 → 3.01 | 1.03% → 1.03% | 0  | 0.0e+00 | 0 → 0 |
+
+Without the dropout (batch 0, seeds 0–49): the rule fired in 0 runs and NEES, errors, sigmas, NIS and gate decisions are bit-identical with it on and off (NEES mean 15.42, NIS mean 3.00, 1.05% rejected).
+<!-- e5:tables:consistency:end -->
+
+In the E2 Monte Carlo (120 s, one 30 s dropout, 10 batches of 50), the rule fires in 4 of 500 runs (seeds 266, 269,
+317 and 395), each after the dropout. The other 496 runs are bit-identical (max |ΔNEES| = 0). The two runs E2 counted as
+locked out (≥ 10 s of rejections, batch 5) recover, and that batch's NIS mean goes from 3.20 to 3.01 and its rejections
+from 2.36% to 1.07%. Seeds 317 and 395 had a run of 5 rejections after the dropout but fewer than 10 s of rejections in
+all, so they recovered without the rule; in 2 of 500 runs it acts where it was not needed. The largest change of a
+batch's mean NEES is 0.16 (batch 5, from the two recovered runs). Without the
+dropout nothing changes at all (last line).
+
+### Fault injection
+
+20 m position jumps on 2% of fixes (random direction) and dropout bursts (Poisson, one per 40 s on average, 2–20 s
+long), none in the first 20 s, all seeded (`configs/e5.yaml`, `python/navekf_py/faults.py`). EuRoC: 5 sequences × 10
+seeds per configuration. Simulator: 50 runs of `configs/e2_consistency.yaml` (σ = 1 m fixes, consistent noise) with its
+fixed dropout removed. **Detection rate** = delivered jumps not accepted (a jump the rule accepts counts as missed).
+**False-rejection rate** = clean fixes rejected; for a consistent filter it should be the 1% of the 99% gate.
+
+<!-- e5:tables:faults:start -->
+| data | noise | rule | runs | dropout bursts | jumps delivered | detection rate | jumps accepted by the rule | clean fixes | false-rejection rate | of which ≤ 5 s after a dropout | re-acquisitions on clean fixes | runs ending locked out | position RMSE, median / max [m] |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| EuRoC | untuned | off | 50 | 70 | 802 | 99.3% | 0 | 50755 | 24.71% | 1674 | 0 | 20 | 1.22 / 428.80 |
+| EuRoC | untuned | on | 50 | 70 | 802 | 99.9% | 1 | 50755 | 2.18% | 176 | 29 | 0 | 0.55 / 3.27 |
+| EuRoC | tuned | off | 50 | 70 | 802 | 99.9% | 0 | 50755 | 2.45% | 136 | 0 | 2 | 0.59 / 55.34 |
+| EuRoC | tuned | on | 50 | 70 | 802 | 99.9% | 1 | 50755 | 1.09% | 53 | 3 | 0 | 0.59 / 3.66 |
+| simulator | consistent | off | 50 | 84 | 786 | 100.0% | 0 | 50341 | 1.05% | 44 | 0 | 0 | 0.90 / 4.22 |
+| simulator | consistent | on | 50 | 84 | 786 | 100.0% | 0 | 50341 | 1.05% | 44 | 0 | 0 | 0.90 / 4.22 |
+<!-- e5:tables:faults:end -->
+
+- **The gate catches the 20 m jumps**: all 786 on the simulator and 796–801 of 802 on EuRoC. The misses are jumps
+  that passed the gate while `P` was large after a dropout (6 untuned and 1 tuned, rule off), and one jump per noise
+  setting that the rule accepted because it was the 5th rejection in a row after a dropout.
+- **On the consistent simulator the false-rejection rate is the gate's 1% (1.05%), and the rule never fires**, even
+  after 20 s dropouts: on a consistent filter it changes nothing.
+- **On EuRoC the dropouts are what hurts.** Untuned without the rule, 20 of 50 runs end locked out, 24.7% of clean
+  fixes are rejected, and the worst run's RMSE is 429 m. With the rule no run locks out, 2.18% of clean fixes are
+  rejected, and the worst RMSE is 3.3 m. Tuned noise alone gets to 2 locked runs and 2.45%. Tuned plus the rule gives
+  1.09% false rejections, no lock-out and a worst RMSE of 3.7 m, at the price of 1 accepted jump in 802.
+- The rule's known weakness is a fault that lasts: after 5 rejections it accepts whatever the fixes say. Isolated jumps
+  at 2% rarely line up that way; a sustained offset (multipath, a wrong map) would be accepted. Only isolated jumps are
+  injected here, so that case is not measured.
+
+Regenerate (the release binary from E3; EuRoC data as in E4; no evo needed):
+
+```bash
+python -I scripts/run_allan.py --write-results docs/results.md          # ~15 s
+python -I scripts/tune_euroc_noise.py --write-results docs/results.md   # < 1 min, checks configs/euroc_tuned.yaml
+python -I scripts/run_e5.py --write-results docs/results.md             # all other E5 tables and both outage figures, ~45 min
+python -I scripts/run_e5.py --parts accuracy consistency faults         # the quicker parts alone (~8 min)
+```
