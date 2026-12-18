@@ -127,9 +127,8 @@ UpdateResult Eskf::update_position(const PositionFix& fix, const bool inject) {
   const double nis = y(0) * Sinv_y(0) + y(1) * Sinv_y(1) + y(2) * Sinv_y(2);
   // Written as Python writes it, so a NaN NIS is rejected.
   const bool passed = !cfg_.gate.has_value() || nis <= *cfg_.gate;
-  const bool reacquire =
-      !passed && cfg_.reacq_after.has_value() &&
-      consecutive_rejections_ + 1 >= static_cast<std::size_t>(*cfg_.reacq_after);
+  const bool reacquire = !passed && cfg_.reacq_after.has_value() &&
+                         consecutive_rejections_ + 1 >= static_cast<std::size_t>(*cfg_.reacq_after);
 
   UpdateResult out;
   out.t_ns = fix.t_ns;

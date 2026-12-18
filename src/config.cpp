@@ -115,8 +115,9 @@ RunConfig from_node(const YAML::Node& root) {
     }
   }
   if (const YAML::Node n = root["filter"]) {
-    check_keys(n, "filter", {"discretization", "reset", "gate", "check_psd", "psd_tol", "reacq_after",
-                      "reacq_nis_target"});
+    check_keys(n, "filter",
+               {"discretization", "reset", "gate", "check_psd", "psd_tol", "reacq_after",
+                "reacq_nis_target"});
     if (n["discretization"]) {
       e.discretization = parse_discretization(n["discretization"].as<std::string>());
     }

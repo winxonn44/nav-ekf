@@ -81,14 +81,14 @@ struct EskfConfig {
   std::optional<double> gate = kGate99_3dof;  ///< NIS threshold; nullopt disables the gate
   bool check_psd = false;                     ///< min-eigenvalue check of P after every step
   double psd_tol = 0.0;                       ///< fail if min eig(P) < −psd_tol · max eig(P)
-  std::optional<int> reacq_after;  ///< re-acquire on this many consecutive rejections; nullopt = off
+  std::optional<int> reacq_after;  ///< re-acquire on this many straight rejections; nullopt = off
   double reacq_nis_target = 3.0;   ///< NIS the scaled covariance is sized for (≤ gate)
 };
 
 struct UpdateResult {
   std::int64_t t_ns = 0;
-  Vec3 y = Vec3::Zero();  ///< innovation z − ẑ
-  Mat3 S = Mat3::Zero();  ///< innovation covariance
+  Vec3 y = Vec3::Zero();    ///< innovation z − ẑ
+  Mat3 S = Mat3::Zero();    ///< innovation covariance
   double nis = 0.0;         ///< yᵀ S⁻¹ y, before any re-acquisition scaling
   bool accepted = false;    ///< NIS ≤ gate, or re-acquired
   bool reacquired = false;  ///< accepted by the re-acquisition rule although NIS > gate

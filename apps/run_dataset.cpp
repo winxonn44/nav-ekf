@@ -252,7 +252,8 @@ int run_app(const Args& a) {
       [&](const Eskf& e, const int kind, const UpdateResult* u) {
         write_row(log.get(), e, kind, u, a.parity);
         if (u != nullptr && u->reacquired) {
-          std::fprintf(stderr, "run_dataset: re-acquired fix t_ns=%lld NIS=%.6g, P scaled by %.6g\n",
+          std::fprintf(stderr,
+                       "run_dataset: re-acquired fix t_ns=%lld NIS=%.6g, P scaled by %.6g\n",
                        static_cast<long long>(u->t_ns), u->nis, u->alpha);
         }
       });

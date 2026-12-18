@@ -66,9 +66,9 @@ TEST(Config, ReadsTheReacquisitionRule) {
                std::runtime_error);
   EXPECT_THROW(parse_config(std::string("filter: {gate: null, reacq_after: 5}\n") + kInitial),
                std::runtime_error);
-  EXPECT_THROW(parse_config(std::string("filter: {reacq_after: 5, reacq_nis_target: 20.0}\n") +
-                            kInitial),
-               std::runtime_error);
+  EXPECT_THROW(
+      parse_config(std::string("filter: {reacq_after: 5, reacq_nis_target: 20.0}\n") + kInitial),
+      std::runtime_error);
 }
 
 TEST(Config, FullPrecisionNumbersRoundTripBitForBit) {

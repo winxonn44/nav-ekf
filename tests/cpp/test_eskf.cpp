@@ -220,8 +220,9 @@ TEST(Gate, NanNisIsRejected) {
   EXPECT_EQ(f.x().p, x.p);
 }
 
-// The known lock-out, with the E5 re-acquisition rule off (the default): once the estimate is far outside the
-// gate, every later fix is rejected, so the covariance never gets a chance to pull it back.
+// The known lock-out, with the E5 re-acquisition rule off (the default): once the estimate is far
+// outside the gate, every later fix is rejected, so the covariance never gets a chance to pull it
+// back.
 TEST(Gate, PostOutageLockOutIsPortedAsIs) {
   ConsistentRun r = simulate_consistent(10.0, Vec3::Zero());
   for (PositionFix& fix : r.fixes) {
@@ -270,8 +271,8 @@ TEST(Reacquisition, FiresOnTheNthConsecutiveRejectionAndEndsTheLockOut) {
   }
   EXPECT_TRUE(after[4].accepted);
   EXPECT_TRUE(after[4].reacquired);
-  EXPECT_GT(after[4].nis, *cfg.gate);
-  EXPECT_GT(after[4].alpha, *cfg.gate / cfg.reacq_nis_target);
+  EXPECT_GT(after[4].nis, navekf::kGate99_3dof);
+  EXPECT_GT(after[4].alpha, navekf::kGate99_3dof / cfg.reacq_nis_target);
   // NIS against the scaled covariance (S is reported after scaling) is at most the target.
   const Vec3 Sinv_y = after[4].S.partialPivLu().solve(after[4].y);
   EXPECT_LE(after[4].y.dot(Sinv_y), cfg.reacq_nis_target);

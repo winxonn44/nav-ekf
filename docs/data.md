@@ -19,3 +19,20 @@ all. It copies each nested zip to `--tmp` one at a time and deletes it, and it l
 data directory and run the tools with `python -I`.
 
 Tests do not need this data: `python/navekf_py/euroc_fixture.py` writes a small synthetic sequence in the same layout.
+
+## KITTI raw (OXTS only)
+
+E6 uses the GPS/IMU (OXTS) records of five KITTI raw drives, in the unsynced "extract" form. KITTI is published under
+[CC BY-NC-SA 3.0](https://www.cvlibs.net/datasets/kitti/) (attribution, non-commercial, share-alike), and the raw data page asks you to log in before
+downloading. As with EuRoC, **no dataset file is in this repository**.
+
+Log in on the [raw data page](https://www.cvlibs.net/datasets/kitti/raw_data.php) first. Then fetch only the OXTS files; the full zips are 6-10 GB each, nearly
+all images and lidar:
+
+```bash
+python -I scripts/fetch_kitti.py ~/Documents/Code/datasets/kitti --list   # sizes only, writes nothing
+python -I scripts/fetch_kitti.py ~/Documents/Code/datasets/kitti
+```
+
+That writes `<data-root>/<date>/<drive>_extract/oxts/{dataformat.txt,timestamps.txt,data/*.txt}`. `tests/test_fetch_kitti.py` checks the script against a
+small fake archive, so tests do not need this data either.
